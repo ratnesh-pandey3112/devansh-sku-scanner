@@ -90,7 +90,7 @@ function lookup(value){
   if(APPS_SCRIPT_URL.indexOf('PASTE_')===0){status('Setup incomplete: paste your deployed Apps Script Web App URL into APPS_SCRIPT_URL in index.html.');return;}
   status('Searching for '+query+'…');
   scanLocked=false;
-  const callback='skuLookupCallback'+Date.now();
+  const callback='testCallback';
   window[callback]=data=>{
     delete window[callback];
     if(!data || !data.found){
