@@ -1,0 +1,136 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Devansh Mobile SKU Scanner</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+*{box-sizing:border-box}body{font-family:Arial,sans-serif;background:#f1f4f7;color:#202124;margin:0;padding:12px}
+main{max-width:560px;margin:auto;background:#fff;border-radius:14px;padding:16px}
+h2{margin:0 0 7px}p{font-size:14px;line-height:1.45;color:#667085}
+button{width:100%;border:0;border-radius:9px;padding:14px;margin:6px 0;background:#176b42;color:#fff;font-size:16px}
+button.blue{background:#2457c5}input{width:100%;padding:14px;border:1px solid #c7ced6;border-radius:8px;font-size:17px;margin:8px 0}
+#reader{width:100%;margin:12px auto}#status{min-height:32px;padding:8px 0;color:#425466}
+#photo{width:100%;max-height:460px;object-fit:contain;background:#fafafa;border:1px solid #e5e7eb;border-radius:8px}
+.nav{display:flex;gap:8px}.nav button{width:50%}.small{font-size:12px;color:#7a8492}
+a{word-break:break-all}
+</style>
+</head>
+<body>
+<main>
+<h2>Devansh Mobile SKU Scanner</h2>
+<p>Tap Start Scanner, allow camera access and scan the product barcode. The app will search the Google Sheet and show the matching image.</p>
+<button id="startBtn" onclick="startScanner()">Start Barcode Scanner</button>
+<button id="stopBtn" class="blue" onclick="stopScanner()" style="display:none">Stop Camera</button>
+<div id="reader"></div>
+<div id="status">Ready. Start the camera or enter a SKU / barcode manually.</div>
+<label><b>Manual SKU / barcode entry</b></label>
+<input id="manual" placeholder="Enter or scan SKU / barcode">
+<button class="blue" onclick="lookup(document.getElementById('manual').value)">Find SKU</button>
+<div id="productInfo"></div>
+<div id="imageArea"></div>
+<div class="nav"><button class="blue" onclick="changeImage(-1)">Previous</button><button onclick="changeImage(1)">Next</button></div>
+<div id="imageCounter" class="small"></div>
+<p class="small">Camera requires Android Chrome, an HTTPS website and camera permission. This mobile page is hosted separately because Apps Script's embedded page cannot directly use the phone camera.</p>
+</main>
+<script>
+const APPS_SCRIPT_URL = 'PASTE_DEPLOYED_APPS_SCRIPT_WEB_APP_URL_HERE';
+let scanner = null, imageList = [], imageIndex = 0, scanLocked = false;
+
+function status(text){document.getElementById('status').textContent=text;}
+
+async function startScanner(){
+  if(!window.Html5Qrcode){status('Barcode library did not load. Check internet and reload this page.');return;}
+  if(!window.isSecureContext){status('Camera needs a secure HTTPS website. Open the published GitHub Pages https:// link.');return;}
+  try{
+    scanner = new Html5Qrcode('reader');
+    document.getElementById('startBtn').style.display='none';
+    document.getElementById('stopBtn').style.display='block';
+    const formats = [
+      Html5QrcodeSupportedFormats.EAN_13,
+      Html5QrcodeSupportedFormats.EAN_8,
+      Html5QrcodeSupportedFormats.UPC_A,
+      Html5QrcodeSupportedFormats.UPC_E,
+      Html5QrcodeSupportedFormats.CODE_128,
+      Html5QrcodeSupportedFormats.CODE_39,
+      Html5QrcodeSupportedFormats.ITF
+    ];
+    await scanner.start(
+      {facingMode:'environment'},
+      {fps:10, qrbox:{width:280,height:150}, formatsToSupport:formats},
+      decodedText => {
+        if(scanLocked) return;
+        scanLocked = true;
+        document.getElementById('manual').value = decodedText;
+        stopScanner().then(() => lookup(decodedText));
+      },
+      () => {}
+    );
+    status('Camera is active. Hold the barcode steady inside the scanning box.');
+  }catch(err){
+    status('Unable to start camera: ' + (err && err.message ? err.message : err) + '. Check Chrome camera permission.');
+    document.getElementById('startBtn').style.display='block';
+    document.getElementById('stopBtn').style.display='none';
+  }
+}
+
+async function stopScanner(){
+  if(scanner){
+    try{await scanner.stop();}catch(e){}
+    try{scanner.clear();}catch(e){}
+    scanner=null;
+  }
+  document.getElementById('startBtn').style.display='block';
+  document.getElementById('stopBtn').style.display='none';
+}
+
+function lookup(value){
+  const query=String(value||'').trim();
+  if(!query){status('Scan or enter a SKU / barcode first.');return;}
+  if(APPS_SCRIPT_URL.indexOf('PASTE_')===0){status('Setup incomplete: paste your deployed Apps Script Web App URL into APPS_SCRIPT_URL in index.html.');return;}
+  status('Searching for '+query+'…');
+  scanLocked=false;
+  const callback='skuLookupCallback'+Date.now();
+  window[callback]=data=>{
+    delete window[callback];
+    if(!data || !data.found){
+      imageList=[];imageIndex=0;renderImages();
+      document.getElementById('productInfo').textContent='';
+      status(data && data.message ? data.message : 'No matching SKU found.');
+      return;
+    }
+    imageList=data.images||[];imageIndex=0;
+    document.getElementById('productInfo').textContent='SKU: '+data.sku+' | Barcode / Code: '+data.barcode+
+      (data.duplicateMatch?' | Matching rows: '+data.matchedRowCount:'');
+    renderImages();
+    status(data.message+' '+imageList.length+' unique image link(s) found.');
+  };
+  const script=document.createElement('script');
+  script.src=APPS_SCRIPT_URL+'?api=lookup&q='+encodeURIComponent(query)+'&callback='+callback;
+  script.onerror=()=>{delete window[callback];status('Could not connect to the Google Sheet. Check the Apps Script deployment URL and access setting.');};
+  document.body.appendChild(script);
+  script.onload=()=>script.remove();
+}
+
+function renderImages(){
+  const area=document.getElementById('imageArea');area.innerHTML='';
+  if(!imageList.length){document.getElementById('imageCounter').textContent='0 / 0';return;}
+  const item=imageList[imageIndex];
+  if(!item.isImage){
+    const a=document.createElement('a');a.href=item.originalUrl;a.target='_blank';a.rel='noopener';a.textContent='Open original product image link';area.appendChild(a);
+  }else{
+    const img=document.createElement('img');img.id='photo';img.src=item.url;img.alt='Product image';
+    img.onerror=()=>{area.innerHTML='<p>Image could not be loaded. Open the original image URL or check the image host.</p>';const a=document.createElement('a');a.href=item.originalUrl;a.target='_blank';a.textContent='Open original image';area.appendChild(a);};
+    area.appendChild(img);
+  }
+  document.getElementById('imageCounter').textContent=(imageIndex+1)+' / '+imageList.length;
+}
+function changeImage(delta){
+  if(!imageList.length)return;
+  imageIndex=Math.max(0,Math.min(imageList.length-1,imageIndex+delta));
+  renderImages();
+}
+window.addEventListener('pagehide',()=>{if(scanner)stopScanner();});
+</script>
+</body>
+</html>
